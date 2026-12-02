@@ -1,119 +1,121 @@
 # Codebase Context — NBA_Go
-Updated: 2026-11-06
+Updated: 2026-12-01
 
 ## Overview
-`NBA_Go` is a high-performance REST API, ETL ingestion engine, and observability suite for historical and live NBA statistics built in Go (Fiber v2) and PostgreSQL. It scrapes game schedules, box scores, line scores, player totals, advanced analytics (PER, WS, VORP, BPM), and player shot chart coordinates from Basketball Reference, persists them with GORM using read/write splitting via HAProxy, and serves paginated/filtered queries behind NGINX with multi-tier edge caching headers, dual-stack IPv4/IPv6 networking, rate limiting, and an observability pipeline featuring Prometheus, Grafana, an HAProxy exporter, an NGINX syslog log exporter, and a Cloudflare GraphQL edge metrics exporter.
+`NBA_Go` is a high-performance NBA statistics REST API, Basketball Reference ETL ingestion engine, and observability stack built in Go (Fiber v2) and PostgreSQL. It scrapes game schedules, box scores, line scores, player season/playoff totals, advanced metrics (PER, WS, VORP, BPM), and player shot chart coordinates, persists them with GORM using read/write splitting via HAProxy, and serves paginated/filtered queries behind NGINX with multi-tier Cloudflare edge caching headers, dual-stack IPv4/IPv6 networking, rate limiting, and Prometheus/Grafana monitoring (including HAProxy, NGINX syslog cache, and Cloudflare GraphQL edge exporters). *(Graph note: no `.codegraph/` directory exists; `codebase-memory-mcp` index is stale from `2026-09-03`, so all details below were verified directly against repository files.)*
 
 ## Stack
-- **Language & Runtime**: Go (`go 1.23.0`, `toolchain go1.24.2` in `go.mod:3,5`; container builder uses `golang:1.24-bullseye` and runtime base `debian:bookworm-slim` in `Dockerfile:2,21`).
-- **Web Framework**: Go Fiber v2 (`github.com/gofiber/fiber/v2 v2.52.6`).
-- **Persistence & ORM**: GORM v1.25.12 (`gorm.io/gorm`), PostgreSQL driver v1.6.0 (`gorm.io/driver/postgres`), SQLite driver v1.5.7 (`gorm.io/driver/sqlite` for in-memory testing), DBResolver plugin v1.5.3 (`gorm.io/plugin/dbresolver`).
-- **HTML Scraping & Parsing**: `github.com/PuerkitoBio/goquery v1.10.3`, `golang.org/x/net v0.40.0`.
-- **Reverse Proxy & Ingress**: NGINX (`nginx:stable`) with `proxy_cache api_cache` (10m keys zone, 100m max size, 30s cache TTL) and referer blacklisting.
+- **Language & Runtime**: Go (`go 1.23.0`, `toolchain go1.24.2` in `go.mod:3,5`; API container builder `golang:1.24-bullseye` → `debian:bookworm-slim` in `Dockerfile:2,21`; `cfexporter` builder `golang:1.24-alpine` → `gcr.io/distroless/static-debian12:nonroot` in `cmd/cfexporter/Dockerfile:3,11`).
+- **Web Framework**: Go Fiber v2 (`github.com/gofiber/fiber/v2 v2.52.6` in `go.mod:9`).
+- **Persistence & ORM**: GORM `v1.25.12` (`gorm.io/gorm`), PostgreSQL driver `v1.6.0` (`gorm.io/driver/postgres`), SQLite driver `v1.5.7` (`gorm.io/driver/sqlite`, used in in-memory unit tests), DBResolver `v1.5.3` (`gorm.io/plugin/dbresolver`) (`go.mod:16-19`).
+- **HTML Scraping & Parsing**: `github.com/PuerkitoBio/goquery v1.10.3`, `golang.org/x/net v0.40.0` (`go.mod:8,15`).
+- **Reverse Proxy & Caching**: NGINX (`nginx:stable` in `nginx/Dockerfile:1`) with `proxy_cache api_cache` (`10m` keys zone, `100m` max size, `30s` 200-response TTL in `nginx/nginx.conf:8,45-46`) and referer blacklisting (`nginx/nginx.conf:15-19,34-36`).
 - **Metrics & Observability**:
-  - Prometheus Client v1.22.0 (`github.com/prometheus/client_golang`).
-  - Prometheus Server (`prom/prometheus:latest`).
-  - Grafana (`grafana/grafana:latest`).
-  - HAProxy Exporter v0.15.0 (`prom/haproxy-exporter:v0.15.0`).
-  - NGINX Syslog Log Exporter (`quay.io/martinhelmich/prometheus-nginxlog-exporter:v1.11.0` via `nginx/Dockerfile.log-exporter`).
+  - Prometheus Go Client `v1.22.0` (`github.com/prometheus/client_golang` in `go.mod:11`).
+  - Prometheus (`prom/prometheus:latest` in `prometheus/Dockerfile:1`) and Grafana (`grafana/grafana:latest` in `grafana/Dockerfile:1`).
+  - HAProxy Exporter (`prom/haproxy-exporter:v0.15.0` in `docker-compose.yml:52`).
+  - NGINX Syslog Log Exporter (`quay.io/martinhelmich/prometheus-nginxlog-exporter:v1.11.0` in `nginx/Dockerfile.log-exporter:4`).
   - Cloudflare Edge Analytics Exporter (`cmd/cfexporter/main.go`).
-- **Documentation**: Swagger / OpenAPI 2.0 via `github.com/swaggo/swag v1.16.4` and `github.com/swaggo/fiber-swagger v1.3.0`.
-- **Testing**: Go `testing` standard package with Testify assertions (`github.com/stretchr/testify v1.10.0`).
+- **API Docs**: Swagger / OpenAPI 2.0 via `github.com/swaggo/swag v1.16.4` and `github.com/swaggo/fiber-swagger v1.3.0` (`go.mod:13-14`).
+- **Testing**: Go standard `testing` + `github.com/stretchr/testify v1.10.0` (`go.mod:12`).
 - **Package Management**: Go Modules (`go.mod`, `go.sum`).
 
 ## Layout
-- `main.go`: Application entrypoint; switches between CLI `import-data` ETL mode and HTTP API server; binds dual-stack `[::]:5000`.
-- `import.go`: Scraper orchestration workflows for historical and seasonal stats, box scores, schedules, and shot charts.
-- `cmd/`: Standalone CLI utilities:
+- `main.go`: Application entrypoint; switches between CLI `import-data` ETL mode (`main.go:53-83`) and HTTP API server listening dual-stack on `[::]:5000` (`main.go:139-150`).
+- `import.go`: Scraper orchestration workflows for advanced stats, totals, schedules, box scores, shot charts, and playoff game tagging. *(Has uncommitted local edits advancing schedule months to include `december` and box score start date to `2026-11-20`.)*
+- `cmd/`: Standalone binaries:
   - `cmd/generate_key.go`: Generates 32-byte cryptographic random API keys.
-  - `cmd/cfexporter/`: Cloudflare GraphQL Analytics poller exposing Prometheus edge cache metrics.
-- `config/`: Database configuration (`config/database.go`) managing DSNs, connection pool tuning, HAProxy R/W splitting, and GORM AutoMigrate.
-- `controllers/`: HTTP handlers, request validation, and response DTO mapping (`game_controller.go`, `player_total_controller.go`, `player_advanced_controller.go`, `player_shot_chart_controller.go`, `health_controller.go`, `api_key_controller.go`).
-- `models/`: GORM database schema definitions (`game.go`, `player_total_stat.go`, `player_advanced_stat.go`, `player_shot_chart.go`, `api_key.go`).
-- `routes/`: Fiber endpoint registrations and edge caching middleware tiers (`game_routes.go`, `player_total_routes.go`, `player_advanced_routes.go`, `player_shot_chart_routes.go`).
-- `services/`: Scrapers fetching and parsing HTML from Basketball Reference (`player_total_scrape_service.go`, `player_advanced_playoffs_scrape_service.go`, `player_shot_chart_scrape_service.go`, `game_scrape_service.go`, `box_score_scrape_service.go`, `line_score_scrape_service.go`, `helpers.go`).
-- `utils/`: Reusable helpers including rate limiting (`utils/middleware/rate_limiter.go`), edge cache headers (`utils/middleware/edge_cache.go`), JSON logging (`utils/middleware/logger_middleware.go`), Prometheus metrics (`utils/metrics/metrics.go`, `utils/middleware/metrics_middleware.go`), API key hashing (`utils/security/api_key.go`), jittered sleeps (`utils/sleep.go`), and team abbreviations (`utils/teams.go`).
-- `nginx/`: NGINX reverse proxy configuration (`nginx.conf`), custom log exporter Dockerfile (`Dockerfile.log-exporter`), and Prometheus log-exporter config (`nginxlog-exporter.yml`).
-- `prometheus/`: Prometheus configuration (`prometheus.yml`) scraping backend instances, HAProxy, NGINX cache metrics, and Cloudflare edge exporter.
-- `grafana/`: Pre-configured dashboards (`dashboards/`) and automated datasource provisioning (`provisioning/`).
-- `docs/`: OpenAPI/Swagger specs, Postman collections, architectural notes, and v1 redesign spec (`docs/superpowers/specs/2026-11-04-api-v1-query-redesign-design.md`).
-- `test/`: Integration test suites, load generator (`test/loadtest.go`), unit tests (`test/loadtest_test.go`), and benchmark logs (`test/results.log`).
+  - `cmd/cfexporter/`: Polls Cloudflare GraphQL Analytics API and serves edge cache counters on `:9200/metrics`.
+- `config/`: Database initialization (`config/database.go`) managing DSNs, connection pooling, HAProxy R/W splitting, pool metrics collection, and GORM `AutoMigrate`.
+- `controllers/`: HTTP handlers, query parsing, DTO mapping, health probes, and key admin routes (`game_controller.go`, `player_total_controller.go`, `player_advanced_controller.go`, `player_shot_chart_controller.go`, `health_controller.go`, `api_key_controller.go`).
+- `models/`: GORM schema definitions (`api_key.go`, `game.go`, `player_total_stat.go`, `player_advanced_stat.go`, `player_shot_chart.go`).
+- `routes/`: Fiber route groups and per-route `EdgeCache` middleware strategies (`game_routes.go`, `player_total_routes.go`, `player_advanced_routes.go`, `player_shot_chart_routes.go`).
+- `services/`: Basketball Reference HTML scrapers and batch GORM upserts (`player_total_scrape_service.go`, `player_advanced_playoffs_scrape_service.go`, `player_shot_chart_scrape_service.go`, `game_scrape_service.go`, `box_score_scrape_service.go`, `line_score_scrape_service.go`, `helpers.go`).
+- `utils/`: Shared HTTP client (`http_client.go`), jittered sleep (`sleep.go`), team mappings (`teams.go`), Prometheus metrics & DB pool collector (`metrics/metrics.go`), API key hashing (`security/api_key.go`), and Fiber middlewares (`middleware/{api_key_middleware,edge_cache,edge_cache_test,logger_middleware,metrics_middleware,rate_limiter}.go`).
+- `nginx/`: Reverse proxy config (`nginx.conf`), container builds (`Dockerfile`, `Dockerfile.log-exporter`), and syslog exporter mapping (`nginxlog-exporter.yml`).
+- `prometheus/` & `grafana/`: Prometheus scrape targets (`prometheus/prometheus.yml`), pre-provisioned Grafana datasources/dashboards (`grafana/provisioning/`, `grafana/dashboards/production_health_overview.json`, `nba_api_overview.json`).
+- `docs/` & `swagger/`: Generated Swagger 2.0 specs (`docs/docs.go`, `swagger.json`, `swagger.yaml`), architecture/load-testing docs, and v1 query redesign spec (`docs/superpowers/specs/2026-11-04-api-v1-query-redesign-design.md`).
+- `test/`: Go load generator (`loadtest.go`), unit tests (`loadtest_test.go`), automated suite runner (`run_suite.sh`), and gitignored benchmark outputs (`results/`, `results.log`, `bin/`).
+- `.github/`: Scheduled import-window automation workflow (`workflows/advance-import.yml` on branch `remote`), generator script (`scripts/generate-import.sh`), and state file (`import-state.json`).
 
 ## Architecture
-- **Ingress & Reverse Proxy**: NGINX (`nginx/nginx.conf:27-69`) listens on container `8080` (host `8081`), load balances across 3 API replicas (`api1`, `api2`, `api3` on port 5000), caches `/api/` 200 responses for 30s using `proxy_cache api_cache` (`nginx/nginx.conf:45-51`), filters blacklisted referers (`nginx/nginx.conf:15-19,34-36`), streams request metrics to `nginx-log-exporter:5531` via UDP syslog (`nginx/nginx.conf:43-44`), and passes upstream cache status (`X-Cache-Status`).
-- **HTTP Transport & Middleware**: Fiber server binds dual-stack `[::]:5000` via `net.Listen("tcp", ":5000")` (`main.go:140-150`). Middleware order: CORS (`main.go:102`), Brotli/Gzip compression (`main.go:105-107`), structured JSON logger (`main.go:110`), rate limiter with `X-Benchmark-Key` bypass (`main.go:111`, `utils/middleware/rate_limiter.go:14-50`), and Prometheus metrics instrumentation (`main.go:112`).
-- **Edge Cache Control**: `utils/middleware/edge_cache.go:32-76` manages downstream CDN headers based on data volatility: `Immutable` (`s-maxage=2592000`, 30 days), `SemiDynamic` (`s-maxage=86400`, `stale-while-revalidate=600`), `Realtime` (`s-maxage=10`, `stale-while-revalidate=30`), and `NoCache`.
-- **Database Routing (R/W Splitting)**: GORM uses `dbresolver` (`config/database.go:91-106`). Write queries route to HAProxy write ingress (`DB_WRITE_HOST:DB_WRITE_PORT`, defaults `178.105.149.129:5437` -> Primary DB). Read queries load-balance across HAProxy read ingress (`DB_READ_HOST:DB_READ_PORT`, defaults `178.105.149.129:5438` -> Read Replicas). Connection pool is tuned to 10 idle, 50 open conns, 30m idle timeout, 2h max lifetime.
-- **Health & Readiness Probes**: `/health/live` (and legacy `/healthz`) verifies container responsiveness; `/health/ready` (and legacy `/readyz`) executes active connection pings with 2s timeouts against both write (:5437) and read (:5438) database targets (`controllers/health_controller.go:28-124`).
-- **Observability Pipeline**: Prometheus pulls metrics from 4 targets: backend replicas (`:5000/metrics`), HAProxy exporter (`:9101`), NGINX syslog exporter (`:4040`), and Cloudflare edge exporter (`:9200`) (`prometheus/prometheus.yml:8-29`).
+- **Ingress & Reverse Proxy**: NGINX (`nginx/nginx.conf:27-74`) listens on container `:8080`/`:80` (host `:8081` in `docker-compose.yml:46`), round-robins across `api1:5000`, `api2:5000`, `api3:5000` (`nginx/nginx.conf:21-25`), caches `/api/` HTTP 200 responses for 30s (`nginx/nginx.conf:45-50`), blocks listed referers with 403 (`nginx/nginx.conf:15-19,34-36`), emits `X-Cache-Status`, and streams `/api/` access logs over UDP syslog to `nginx-log-exporter:5531` (`nginx/nginx.conf:43`).
+- **HTTP Transport & Middleware Chain**: Fiber binds dual-stack via `net.Listen("tcp", ":5000")` + `app.Listener(ln)` (`main.go:140-149`) with 15s read/write timeouts (`main.go:89-99`). Middleware order: CORS (`main.go:102`) → Brotli/Gzip `LevelBestSpeed` compression (`main.go:105-107`) → `StructuredLogger` injecting `X-Request-ID` (`main.go:110`, `utils/middleware/logger_middleware.go:12-35`) → `RateLimiter` (`main.go:111`, `utils/middleware/rate_limiter.go:14-63`) → `MetricsMiddleware` (`main.go:112`, `utils/middleware/metrics_middleware.go:12-33`).
+- **Edge Cache Tiers**: `utils/middleware/edge_cache.go:14-71` sets `Cache-Control`, `Cache-Tag`, and `Vary: Accept-Encoding, Origin` for GET/HEAD requests (and forces `no-store` for non-idempotent methods):
+  - `Immutable` (`s-maxage=2592000`): `/api/playershotchart/` (`routes/player_shot_chart_routes.go:16`).
+  - `SemiDynamic` (`max-age=60, s-maxage=86400, stale-while-revalidate=600`): `/api/games/` (`routes/game_routes.go:15`), `/api/playertotals/` (`routes/player_total_routes.go:16`), `/api/playeradvancedstats/` (`routes/player_advanced_routes.go:16`).
+  - `NoCache`: `/api/*/scrape` trigger routes (`routes/player_*_routes.go:14`).
+- **Database R/W Splitting & Pool Telemetry**: `config/database.go:69-138` configures GORM `dbresolver` routing writes to `DB_WRITE_HOST:DB_WRITE_PORT` (default `178.105.149.129:5437`) and reads to `DB_READ_HOST:DB_READ_PORT` (default `178.105.149.129:5438`) with `MaxIdleConns=10`, `MaxOpenConns=50`, `ConnMaxIdleTime=30m`, `ConnMaxLifetime=2h`. A background goroutine polls `sql.DBStats` for both pools every 5s (`utils/metrics/metrics.go:89-143`).
+- **Health Probes**: `controllers/health_controller.go:28-124` exposes `/health/live` (`/healthz`) and `/health/ready` (`/readyz`), the latter pinging both `dbresolver.Write` and `dbresolver.Read` with a 2s timeout and returning `503 DEGRADED` if either fails.
+- **Observability Pipeline**: Prometheus scrapes `prometheus` (`localhost:9090`), `nba-api` (`api1..3:5000/metrics`), `haproxy` (`haproxy-exporter:9101`), `cf-edge` (`cf-exporter:9200`), and `nginx-cache` (`nginx-log-exporter:4040`) every 15s (`prometheus/prometheus.yml:1-29`).
 
 ## Entrypoints & flows
-- **CLI / ETL Scraper Entrypoint**:
-  - `go run . import-data` or `/nba_go import-data` triggers `main.go:52-83`.
-  - Initializes DB with `config.InitDB(true)` (`config/database.go:69-138`), which auto-migrates 10 models to the Primary DB via `db.Clauses(dbresolver.Write).AutoMigrate(...)`.
-  - Runs ETL sequences in `import.go:14-184`, iterating over seasons/players, fetching HTML from Basketball Reference via `services/` scrapers, parsing tables with `goquery`, and batch upserting into PostgreSQL with `clause.OnConflict{UpdateAll: true}` while inserting sleep jitter (`utils/sleep.go:10-18`) to avoid rate limits.
-- **Representative API Read Flow (`GET /api/playertotals`)**:
-  - `Client` requests `GET https://nba.space-city.dev/api/playertotals?season=2024&pageSize=20&page=1`.
-  - `NGINX` receives request; checks cache zone `api_cache:10m` (`nginx/nginx.conf:45-51`). If cache HIT, returns cached 200 immediately with `X-Cache-Status: HIT`.
-  - NGINX sends access log asynchronously over UDP syslog to `nginx-log-exporter:5531` (`nginx/nginx.conf:44`).
-  - If MISS, forwards to `go_backend` (`api1|api2|api3:5000`).
-  - Fiber middleware applies compression, logger, rate limiter, and Prometheus request counter/histogram.
-  - `middleware.EdgeCache` evaluates route strategy `SemiDynamic` (`routes/player_total_routes.go:16`) and sets `Cache-Control: public, max-age=60, s-maxage=86400, stale-while-revalidate=600`.
-  - `controllers.GetPlayerTotalStats` parses query parameters (`controllers/player_total_controller.go:139-251`), builds dynamic GORM query (`Season`, `Team`, `PlayerID`, `IsPlayoff`, `SortBy`, `Ascending`).
-  - GORM DBResolver executes `Count(&total)` and `Find(&stats)` over HAProxy read replica pool (`:5438`).
-  - Controller maps database models to `PlayerTotalStatDTO` (omitting internal DB IDs and timestamps) and returns wrapped in `PlayerTotalsResponse` pagination envelope.
-- **Cloudflare Edge Exporter Flow (`cmd/cfexporter`)**:
-  - `cmd/cfexporter/main.go` runs every 5 minutes (`POLL_INTERVAL`), querying Cloudflare GraphQL Analytics API (`cmd/cfexporter/main.go:27`) for `nba.space-city.dev` edge requests and bytes.
-  - Accumulates non-overlapping window deltas into monotonically increasing Prometheus counters `cf_edge_requests_total` and `cf_edge_bytes_total` served on `:9200/metrics`.
+- **CLI ETL Mode (`go run . import-data` / `/nba_go import-data`)**:
+  - Enters `main.go:53-83`, calls `config.InitDB(true)` (`config/database.go:69-138`) to `AutoMigrate` all 10 models on `dbresolver.Write`.
+  - Runs active importers in `import.go` (`importPlayerAdvanced`, `importPlayerTotalsScrape`, `importGameSchedules`, `importBoxScores`; playoff totals/advanced, playoff game marking, and shot chart imports are currently commented out at `main.go:60-80`).
+  - Services scrape Basketball Reference with `goquery`, pause using `utils.SleepWithJitter` (`utils/sleep.go:17-26`), and batch-upsert via `clause.OnConflict`.
+- **Representative API Read Path (`GET /api/playertotals?season=2024&pageSize=20&page=1`)**:
+  - Request hits Cloudflare edge → NGINX `location /api/` (`nginx/nginx.conf:38-61`). Cache HIT serves directly with `X-Cache-Status: HIT` and logs asynchronously to `nginx-log-exporter:5531` over UDP syslog.
+  - On MISS, NGINX proxies to `go_backend` (`api1..3:5000`).
+  - Fiber runs CORS → compress → `StructuredLogger` → `RateLimiter` (20 req/min/IP default; bypassed for `10.*`/`172.*`/`127.0.0.1`, `/metrics`, `/swagger*`, or valid `X-Benchmark-Key`) → `MetricsMiddleware` → `EdgeCache(SemiDynamic, "nba-player-totals")` (`routes/player_total_routes.go:16`).
+  - `controllers.GetPlayerTotalStats` (`controllers/player_total_controller.go:139-251`) parses filters (`playerId`/`player_id`, `season`, `team`, `isPlayoff`, `page`, `pageSize` capped at 50, `sortBy` allowlist, `ascending`), runs `Count` + `Find` via GORM `dbresolver` (routed to read ingress `:5438`), maps rows to `PlayerTotalStatDTO`, and returns the `PlayerTotalsResponse` envelope.
+- **Cloudflare Edge Exporter (`cmd/cfexporter/main.go`)**:
+  - Polls Cloudflare GraphQL Analytics API (`cmd/cfexporter/main.go:27`) every `POLL_INTERVAL` (5m) over non-overlapping delayed windows (`maxWindow = 6h`), incrementing monotonic Prometheus counters `cf_edge_requests_total`, `cf_edge_response_bytes_total`, `cf_exporter_poll_errors_total`, and gauge `cf_exporter_last_success_timestamp_seconds` on `:9200/metrics` (`cmd/cfexporter/main.go:58-75`).
 
 ## Data & integrations
-- **Databases**: PostgreSQL 15+ cluster accessed via HAProxy (Write: `:5437`, Read: `:5438`). Local environment uses `postgres:15-alpine` container (`docker-compose.local.yml:5-21`).
-- **Core Models**: `APIKey`, `PlayerAdvancedStat`, `PlayerTotalStat`, `PlayerShotChart`, `Game`, `LineScore`, `PlayerGameBasicStat`, `PlayerGameAdvStat`, `TeamGameBasicStat`, `TeamGameAdvStat` (`models/*.go`).
-- **External Services**: Basketball-Reference.com (`https://www.basketball-reference.com/`) for HTML scraping of schedules, box scores, player season totals, advanced analytics, and shot coordinates.
-- **External APIs**: Cloudflare GraphQL Analytics API (`https://api.cloudflare.com/client/v4/graphql`) for zone edge metrics (`cmd/cfexporter/main.go:27`).
-- **Auth Model**:
-  - Public endpoints: Open access currently enabled; `middleware.APIKeyAuth` is commented out in `main.go:132`.
-  - API Key system: Header `X-API-Key` hashed with SHA-256 and checked against `api_keys` table (`utils/security/api_key.go:12-25`, `utils/middleware/api_key_middleware.go:13-37`).
-  - Key Admin endpoints: `/admin/keys` protected by `X-Admin-Secret` header matching `$ADMIN_SECRET` (`controllers/api_key_controller.go:15-23`).
-  - Benchmark bypass: Header `X-Benchmark-Key` matching `$BENCHMARK_KEY` bypasses rate limits (`utils/middleware/rate_limiter.go:37-41`).
+- **Databases**: Production PostgreSQL HA cluster behind HAProxy (`:5437` write / `:5438` read, configured via `DB_HOST`, `DB_WRITE_HOST`, `DB_WRITE_PORT`, `DB_READ_HOST`, `DB_READ_PORT` in `config/database.go:30-62`). Local Docker stack uses `postgres:15-alpine` (`docker-compose.local.yml:5-21`).
+- **Core GORM Models** (`models/*.go`, migrated at `config/database.go:115-126`): `APIKey`, `PlayerAdvancedStat`, `PlayerTotalStat`, `PlayerShotChart`, `Game`, `LineScore`, `PlayerGameBasicStat`, `PlayerGameAdvStat`, `TeamGameBasicStat`, `TeamGameAdvStat`.
+- **External Data Sources & APIs**:
+  - Basketball Reference (`https://www.basketball-reference.com/`) scraped via `goquery` (`services/*.go`).
+  - Cloudflare GraphQL Analytics API (`https://api.cloudflare.com/client/v4/graphql`, `cmd/cfexporter/main.go:27`) authenticated with `CF_API_TOKEN` for zone `7d69da33a55de2d30a9e68fef097d8d9` / host `nba.space-city.dev` (`docker-compose.yml:77-80`).
+- **Auth & Access Control**:
+  - Public data endpoints: Open access; `middleware.APIKeyAuth(db)` is commented out (`main.go:132`).
+  - API Key mechanism (inactive on routes): `X-API-Key` SHA-256 hashed (`utils/security/api_key.go:20-23`) and constant-time verified against `api_keys` (`utils/middleware/api_key_middleware.go:14-35`).
+  - Key Admin routes (`/admin/keys`, `/admin/keys/:id/revoke`): Guarded by `X-Admin-Secret == $ADMIN_SECRET` (`controllers/api_key_controller.go:15-64`).
+  - Rate-limit bypass: `X-Benchmark-Key` constant-time matched against `$BENCHMARK_KEY` (`utils/middleware/rate_limiter.go:36-41`).
 
 ## Commands
 - **Run API Server**: `go run .` or `./NBA_Go`
-- **Run ETL Scraper**: `go run . import-data`
-- **Run Tests**: `go test -v ./...`
-- **Run Specific Test**: `go test -v -run TestGetPlayerAdvancedStats .`
 - **Build Binary**: `go build -o NBA_Go .`
+- **Run ETL Import**: `go run . import-data`
+- **Run All Tests**: `go test -v ./...`
+- **Run Single Test**: `go test -v -run TestGetPlayerAdvancedStats .`
 - **Generate API Key**: `go run cmd/generate_key.go`
-- **Run Cloudflare Exporter**: `go run cmd/cfexporter/main.go`
-- **Run Load Test**: `go run test/loadtest.go -url http://localhost:8081/api/playertotals -c 10 -n 100`
-- **Start Local Docker Stack**: `make up` (or `docker-compose -f docker-compose.local.yml up --build -d`)
-- **Stop Local Docker Stack**: `make down` (or `docker-compose down`)
-- **Regenerate Swagger Docs**: `swag init`
+- **Run Cloudflare Exporter**: `go run ./cmd/cfexporter`
+- **Regenerate Swagger Docs**: `swag init -g main.go -o docs` (`README.md:314`)
+- **Start Local Docker Stack**: `make up` (`docker-compose -f docker-compose.local.yml up --build -d`, `Makefile:5-6`)
+- **Stop Docker Stack**: `make down` (`docker-compose down`, `Makefile:9-10`)
+- **Build Load Test Binary**: `make loadtest-build` (`Makefile:27-28`) or Linux cross-build `make loadtest-build-linux` (`Makefile:31-32`)
+- **Run Load Test Suite**: `make loadtest` or `make loadtest-quick` (overrides: `API_HOST=... SCENARIO=warm|cold|mix|variance|legacy|all`, `Makefile:15-24`, `test/run_suite.sh`)
 
 ## Conventions
-- **Code Style & Formatting**: Standard `gofmt` / `goimports`. Standard library `log/slog` structured JSON logging (`main.go:49-50`).
-- **Layering & Separation**: Strict separation between `routes/` (URL definitions and cache middleware), `controllers/` (query parsing, DTO transformation, HTTP responses), `services/` (scraping, HTML parsing, GORM batch upserts), and `models/` (GORM entity definitions).
-- **Database Upserts**: Scrapers use GORM `clause.OnConflict` with composite unique indexes (e.g. `idx_total_player_season_team`) to ensure idempotent re-scrapes without duplicate records.
-- **Branching & Commits**: Git branch `grafana`; commits follow conventional commit prefixes (`feat:`, `fix:`, `docs:`).
+- **Layering**: Strict separation of `routes/` (paths + `EdgeCache` tier) → `controllers/` (query validation, pagination, DTO projection) → `services/` (HTML scraping + batch DB upserts) → `models/` (GORM schemas).
+- **Logging & Formatting**: Standard Go formatting (`gofmt`); structured JSON logging via `log/slog` configured at startup (`main.go:49-50`) alongside legacy `log.Printf` in `import.go` and `services/`.
+- **Idempotent Upserts**: Models define composite unique indexes (e.g., `idx_total_player_season_team` in `models/player_total_stat.go:13,42-44`) paired with GORM `clause.OnConflict` for safe re-scraping.
+- **Git Workflow**: Active development branch is `grafana`; recent commits mix conventional prefixes (`feat:`, `fix:`, `docs:`) with short informal messages (`cloudflare cache fix`, `bulk`, `ngrafana`). `.github/workflows/advance-import.yml` operates on the `remote` branch.
 
 ## Testing
-- **Framework**: Go `testing` with Testify `assert` (`github.com/stretchr/testify/assert`).
-- **Test Locations**:
-  - `main_test.go`: Controller and route integration tests using in-memory SQLite (`gorm.io/driver/sqlite`) and Fiber's `app.Test()`.
-  - `cmd/cfexporter/main_test.go`: Cloudflare exporter unit tests using mock HTTP test servers and Prometheus `testutil` metric assertions.
-  - `test/loadtest_test.go`: Unit tests for load testing helpers (request generators, cache extractors, page mix weight distributions, percentile calculations).
-- **Load Testing**:
-  - `test/loadtest.go`: High-concurrency benchmark tool supporting request rates, target URLs, percentile calculations, and CDN cache HIT/MISS ratio reporting.
+- **Framework**: Go `testing` + `github.com/stretchr/testify/assert` (`go.mod:12`).
+- **Verified Test Suite (`go test ./...` passes across 4 packages)**:
+  - `main_test.go`: Route/controller integration tests (`TestGetPlayerAdvancedStats`, `TestHealthRoutes`) using in-memory SQLite (`file::memory:?cache=shared`) and Fiber's `app.Test()`.
+  - `utils/middleware/edge_cache_test.go`: Unit tests for all `EdgeCache` strategies (`SemiDynamic`, `Immutable`, `Realtime`, `NoCache`, and `POST` no-cache).
+  - `cmd/cfexporter/main_test.go`: Unit tests for Cloudflare GraphQL polling windows and Prometheus counter updates using `httptest` and `testutil`.
+  - `test/loadtest_test.go`: Unit tests for load generator query builders, cache header parsing, page-mix weights, and latency percentiles.
+- **Coverage Shape**: `controllers/`, `services/`, `routes/`, `models/`, `config/`, `utils/metrics/`, and `utils/security/` have no dedicated unit tests.
+- **Load Testing Harness**: `test/loadtest.go` + `test/run_suite.sh` benchmark edge cache hits vs. cold origin DB misses (`-cacheBust`, `-varyParams`, `-endpointMix`, `-rotateIPs`, `-benchmarkKey`).
 
 ## Open questions
-- **API Key Enforcement**: API key authentication middleware is commented out (`main.go:132`). Confirm if production is intentionally public or if API key verification will be re-enabled under `/v1`.
-- **API v1 Migration Timeline**: `docs/superpowers/specs/2026-11-04-api-v1-query-redesign-design.md` specifies a comprehensive v1 query redesign (player search, unified filters, standardized pagination). Confirm when implementation begins.
-- **Import Target Hardcoding**: `import.go:102-153` contains hardcoded seasons (2017–2026) and a specific slice of player IDs (`brunsja01`, `edwaran01`, etc.) for shot chart scraping. Confirm if dynamic CLI arguments or configuration flags are planned for full roster ingestion.
-- **Uncommitted Load Test Log**: `test/results.log` is a ~131MB untracked log file. Confirm if `test/*.log` should be added to `.gitignore`.
+- **Local Compose vs. NGINX Syslog Mismatch**: `nginx/nginx.conf:43` resolves `nginx-log-exporter:5531` at NGINX startup, but `docker-compose.local.yml` does not define `nginx-log-exporter` (or `cf-exporter`). Confirm whether `make up` currently fails on NGINX startup and if those services should be added to `docker-compose.local.yml`.
+- **Empty `ADMIN_SECRET` Fail-Open**: `controllers/api_key_controller.go:15-23` allows `/admin/keys` requests with an empty `X-Admin-Secret` header if `$ADMIN_SECRET` is unset. Confirm whether this should fail closed when unset.
+- **Public Scrape Routes & API Key Enforcement**: `middleware.APIKeyAuth` is commented out (`main.go:132`), leaving `GET /api/*/scrape` endpoints (`routes/player_*_routes.go:14`) reachable without auth unless blocked at Cloudflare/Traefik. Confirm whether scrape triggers should be admin-guarded or disabled in production.
+- **Production Domain & Branch Drift**: `README.md:11,274` references `https://nba.turbo-data.com` and Coolify branch `shooting`, while `docker-compose.yml:80`, `Makefile:15`, and `test/run_suite.sh:30` target `https://nba.space-city.dev` on active branch `grafana`. Confirm the canonical production domain and deployment branch.
+- **Hardcoded Import Parameters & Local `import.go` Diff**: `import.go` hardcodes season `2027`, box score start date `2026-11-20` (uncommitted local edit), and 52 shot-chart player IDs (`import.go:15-158`), while `main.go:60-80` toggles importers via comments. Confirm if CLI flags are planned and whether the uncommitted `import.go` diff should be committed.
+- **Hardcoded Grafana Admin Password**: `GF_SECURITY_ADMIN_PASSWORD=testing` is committed in `docker-compose.yml:112` and `docker-compose.local.yml:121`. Confirm whether production overrides this in Coolify.
+- **API v1 Redesign Timeline**: `docs/superpowers/specs/2026-11-04-api-v1-query-redesign-design.md` defines a v1 redesign not yet reflected in `routes/` or `controllers/`. Confirm target timeline.
 
 ## Starting points
-- **Adding / Modifying Endpoints**: Start in `routes/` to define the path and edge cache tier, then implement business logic and DTO response shapes in `controllers/`.
-- **Scraper / ETL Adjustments**: Start in `services/` for HTML selectors and data parsing; configure season batch ranges and rate limiting in `import.go`.
-- **Database Schema Changes**: Add/modify fields in `models/`, add model pointer to `modelsToMigrate` in `config/database.go:115-126`, and trigger migration via `go run . import-data`.
-- **Performance Tuning & Caching**: Check `utils/middleware/edge_cache.go` for cache control headers and `nginx/nginx.conf` for reverse proxy cache keys and invalidation policies.
-- **Observability & Metrics**: Inspect `cmd/cfexporter/` for edge metrics, `nginx/nginxlog-exporter.yml` for NGINX cache hits/misses, and `prometheus/prometheus.yml` for scrape configurations.
+- **Add or modify an API endpoint**: Register route + `EdgeCache` tier in `routes/`, implement filtering/DTO logic in `controllers/`, and regenerate Swagger with `swag init -g main.go -o docs`.
+- **Update scrapers or ingestion windows**: Adjust HTML selectors/upserts in `services/`, configure seasons/date ranges in `import.go`, and toggle active steps in `main.go:53-83`.
+- **Change database schema**: Edit structs/indexes in `models/`, ensure the model is listed in `modelsToMigrate` (`config/database.go:115-126`), and run `go run . import-data`.
+- **Tune caching or rate limits**: Inspect `utils/middleware/edge_cache.go`, `utils/middleware/rate_limiter.go`, and `nginx/nginx.conf`.
+- **Modify metrics or dashboards**: Edit API/DB metrics in `utils/metrics/metrics.go`, Cloudflare polling in `cmd/cfexporter/main.go`, NGINX log relabeling in `nginx/nginxlog-exporter.yml`, scrape jobs in `prometheus/prometheus.yml`, and dashboards in `grafana/dashboards/`.

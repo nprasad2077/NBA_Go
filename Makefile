@@ -1,5 +1,5 @@
 # Tells 'make' these are command names, not files
-.PHONY: up down loadtest loadtest-quick loadtest-build loadtest-build-linux
+.PHONY: up down loadtest loadtest-quick loadtest-build loadtest-build-linux cache-purge
 
 # Command to run: make up
 up:
@@ -30,3 +30,12 @@ loadtest-build:
 # Cross-compile standalone Linux binary for running from any cloud VM (EC2, Droplet, etc.)
 loadtest-build-linux:
 	GOOS=linux GOARCH=amd64 go build -o test/bin/loadtest-linux ./test/loadtest.go
+
+# ==============================================================================
+# Cache Management
+# ==============================================================================
+CF_ZONE_ID ?= 7d69da33a55de2d30a9e68fef097d8d9
+
+# Purge Cloudflare edge cache for the zone (requires authenticated `cf` CLI)
+cache-purge:
+	cf cache purge --zone $(CF_ZONE_ID) --force --body '{"purge_everything": true}'

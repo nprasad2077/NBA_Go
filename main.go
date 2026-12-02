@@ -41,6 +41,7 @@ import (
 	"github.com/nprasad2077/NBA_Go/controllers"
 	_ "github.com/nprasad2077/NBA_Go/docs"
 	"github.com/nprasad2077/NBA_Go/routes"
+	"github.com/nprasad2077/NBA_Go/utils/cache"
 	"github.com/nprasad2077/NBA_Go/utils/middleware"
 )
 
@@ -72,13 +73,19 @@ func main() {
 		importBoxScores(db)
 		slog.Info("🎉 Related Box Score Imports completed successfully 📦")
 
-		importMarkPlayoffGames(db)
-		slog.Info("🎉 Playoff games marked successfully 🏆")
+		// importMarkPlayoffGames(db)
+		// slog.Info("🎉 Playoff games marked successfully 🏆")
 
-		importPlayerShotCharts(db)
-		slog.Info("🎉 Player Shot Chart Import completed successfully 🎯")
+		// importPlayerShotCharts(db)
+		// slog.Info("🎉 Player Shot Chart Import completed successfully 🎯")
 
 		slog.Info("🏀 ALL Imports completed successfully ✅ 🙌")
+
+		purgeCtx, purgeCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer purgeCancel()
+		if err := cache.PurgeCloudflareCache(purgeCtx); err != nil {
+			slog.Error("⚠️ Cloudflare cache purge failed after import", "error", err)
+		}
 		return
 	}
 
