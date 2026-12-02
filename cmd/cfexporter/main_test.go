@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -123,5 +124,88 @@ func TestBadTokenIsError(t *testing.T) {
 	e.cfg.token = "wrong"
 	if err := e.poll(context.Background(), time.Now()); err == nil {
 		t.Fatal("expected error for unauthorized token")
+	}
+}
+
+func TestHealthHandler(t *testing.T) {
+	for _, configured := range []bool{true, false} {
+		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+		rec := httptest.NewRecorder()
+		newHealthHandler(configured)(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("configured=%t status = %d, want 200", configured, rec.Code)
+		}
+		var body struct {
+			Status     string `json:"status"`
+			Configured bool   `json:"configured"`
+		}
+		if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if body.Status != "ok" || body.Configured != configured {
+			t.Fatalf("configured=%t got %+v", configured, body)
+		}
+	}
+}
+
+func TestRunHealthcheck(t *testing.T) {
+	cases := map[string]string{
+		":9200":          "http://127.0.0.1:9200/healthz",
+		"0.0.0.0:9200":   "http://127.0.0.1:9200/healthz",
+		"[::]:9200":      "http://127.0.0.1:9200/healthz",
+		"127.0.0.1:9201": "http://127.0.0.1:9201/healthz",
+	}
+	for in, want := range cases {
+		if got := healthcheckURL(in); got != want {
+			t.Errorf("healthcheckURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	okSrv := httptest.NewServer(newHealthHandler(true))
+	defer okSrv.Close()
+	if err := runHealthcheck(context.Background(), okSrv.Client(), okSrv.URL+"/healthz"); err != nil {
+		t.Fatalf("expected nil on 200 OK, got %v", err)
+	}
+
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer failSrv.Close()
+	if err := runHealthcheck(context.Background(), failSrv.Client(), failSrv.URL+"/healthz"); err == nil {
+		t.Fatal("expected error on 503 response")
+	}
+}
+
+func TestPollErrorLoggerDeduplication(t *testing.T) {
+	l := &pollErrorLogger{repeatEvery: 12}
+	errA := errors.New("graphql HTTP 403")
+	errB := errors.New("graphql HTTP 429")
+
+	if ok, _ := l.onSuccess(); ok {
+		t.Fatal("expected no log on initial success")
+	}
+
+	if ok, msg := l.onError(errA); !ok || msg != "poll failed: graphql HTTP 403" {
+		t.Fatalf("1st error = (%t, %q)", ok, msg)
+	}
+	for i := 2; i <= 11; i++ {
+		if ok, msg := l.onError(errA); ok {
+			t.Fatalf("attempt %d should be suppressed, got %q", i, msg)
+		}
+	}
+	if ok, msg := l.onError(errA); !ok || msg != "poll still failing (12 consecutive errors): graphql HTTP 403" {
+		t.Fatalf("12th error = (%t, %q)", ok, msg)
+	}
+
+	if ok, msg := l.onError(errB); !ok || msg != "poll failed: graphql HTTP 429" {
+		t.Fatalf("distinct error = (%t, %q)", ok, msg)
+	}
+
+	if ok, msg := l.onSuccess(); !ok || msg != "poll recovered after 1 consecutive errors" {
+		t.Fatalf("recovery = (%t, %q)", ok, msg)
+	}
+	if ok, _ := l.onSuccess(); ok {
+		t.Fatal("expected subsequent success to be silent")
 	}
 }

@@ -1,4 +1,10 @@
 # "import-data" disabled
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db-init:
     build: .
@@ -7,6 +13,7 @@ services:
       - coolify-shared
       # - api_network
     restart: "no"
+    logging: *default-logging
 
   api1:
     build: .
@@ -14,6 +21,7 @@ services:
       - coolify-shared
       # - api_network
     restart: always
+    logging: *default-logging
 
   api2:
     build: .
@@ -21,6 +29,7 @@ services:
       - coolify-shared
       # - api_network
     restart: always
+    logging: *default-logging
 
   api3:
     build: .
@@ -28,6 +37,7 @@ services:
       - coolify-shared
       # - api_network
     restart: always
+    logging: *default-logging
 
   nginx:
     build:
@@ -47,6 +57,7 @@ services:
     networks:
       - coolify-shared
       # - api_network
+    logging: *default-logging
 
   haproxy-exporter:
     image: prom/haproxy-exporter:v0.15.0
@@ -57,6 +68,7 @@ services:
     networks:
       - coolify-shared
     restart: unless-stopped
+    logging: *default-logging
 
   # NGINX proxy_cache HIT/MISS metrics, parsed from access logs sent over syslog.
   # Internal only: Prometheus scrapes nginx-log-exporter:4040 on the shared network.
@@ -67,6 +79,7 @@ services:
     networks:
       - coolify-shared
     restart: unless-stopped
+    logging: *default-logging
 
   # Cloudflare edge cache metrics, polled from the GraphQL Analytics API.
   # CF_API_TOKEN needs only Zone > Analytics > Read on space-city.dev; set it in Coolify.
@@ -81,6 +94,13 @@ services:
     networks:
       - coolify-shared
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/cfexporter", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
 
   prometheus:
     build:
@@ -100,6 +120,7 @@ services:
       - coolify-shared
       # - api_network
     restart: unless-stopped
+    logging: *default-logging
 
   grafana:
     build:
@@ -116,6 +137,7 @@ services:
       - coolify-shared
       # - api_network
     restart: unless-stopped
+    logging: *default-logging
 
 volumes:
   prometheus_data:
