@@ -12,6 +12,6 @@ func RegisterPlayerShotChartRoutes(app *fiber.App, db *gorm.DB) {
     api := app.Group("/api/playershotchart")
     // Scraper trigger - never cached
     api.Get("/scrape", middleware.EdgeCache(middleware.NoCache), controllers.ScrapePlayerShotChart(db))
-    // Public shot chart query endpoint - immutable 30-day edge cache
-    api.Get("/", middleware.EdgeCache(middleware.Immutable, "nba-shot-charts"), controllers.GetPlayerShotChart(db))
+    // Public shot chart query endpoint - 1-day edge cache + 60s browser TTL with stale-while-revalidate
+    api.Get("/", middleware.EdgeCache(middleware.SemiDynamic, "nba-shot-charts"), controllers.GetPlayerShotChart(db))
 }

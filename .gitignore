@@ -66,3 +66,6 @@ test/results.log.old
 test/remote_test.log
 ./*.log
 **/*.log
+
+
+.opencode

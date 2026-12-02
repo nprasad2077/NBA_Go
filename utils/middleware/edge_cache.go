@@ -28,7 +28,10 @@ const (
 	NoCache CacheStrategy = "no_cache"
 )
 
-// EdgeCache injects standardized Cloudflare & HTTP caching headers
+// EdgeCache injects standardized Cloudflare & HTTP caching headers.
+// It also sets X-Accel-Expires so NGINX caps origin caching independently of
+// Cloudflare's s-maxage (NGINX honors X-Accel-Expires over Cache-Control and
+// strips it before returning responses downstream).
 func EdgeCache(strategy CacheStrategy, tags ...string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		// Only cache idempotent read requests (GET / HEAD)
@@ -36,6 +39,7 @@ func EdgeCache(strategy CacheStrategy, tags ...string) fiber.Handler {
 			c.Set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate")
 			c.Set("Pragma", "no-cache")
 			c.Set("Expires", "0")
+			c.Set("X-Accel-Expires", "0")
 			return c.Next()
 		}
 
@@ -43,13 +47,17 @@ func EdgeCache(strategy CacheStrategy, tags ...string) fiber.Handler {
 		case Immutable:
 			// Served directly by Cloudflare US Edge for 30 days without hitting Europe origin
 			c.Set("Cache-Control", "public, max-age=86400, s-maxage=2592000, immutable")
+			c.Set("X-Accel-Expires", "30")
 		case SemiDynamic:
 			// Instant edge delivery; background revalidation over transatlantic backbone
 			c.Set("Cache-Control", "public, max-age=60, s-maxage=86400, stale-while-revalidate=600")
+			c.Set("X-Accel-Expires", "30")
 		case Realtime:
 			c.Set("Cache-Control", "public, max-age=5, s-maxage=10, stale-while-revalidate=30")
+			c.Set("X-Accel-Expires", "10")
 		case NoCache:
 			c.Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			c.Set("X-Accel-Expires", "0")
 			return c.Next()
 		}
 
