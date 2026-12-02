@@ -12,11 +12,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -209,19 +212,101 @@ func envDuration(key string, def time.Duration) time.Duration {
 	return def
 }
 
+func healthcheckURL(listenAddr string) string {
+	host, port, err := net.SplitHostPort(listenAddr)
+	if err != nil || port == "" {
+		return "http://127.0.0.1:9200/healthz"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return fmt.Sprintf("http://%s/healthz", net.JoinHostPort(host, port))
+}
+
+func runHealthcheck(ctx context.Context, client *http.Client, url string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func newHealthHandler(configured bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":     "ok",
+			"configured": configured,
+		})
+	}
+}
+
+// pollErrorLogger suppresses repeated identical poll error log lines so a
+// persistent failure doesn't flood container logs, logging once immediately
+// and again every repeatEvery consecutive failures until recovery.
+type pollErrorLogger struct {
+	repeatEvery int
+	lastErr     string
+	consecutive int
+}
+
+func (l *pollErrorLogger) onError(err error) (bool, string) {
+	msg := err.Error()
+	if msg != l.lastErr {
+		l.lastErr = msg
+		l.consecutive = 1
+		return true, fmt.Sprintf("poll failed: %s", msg)
+	}
+	l.consecutive++
+	if l.repeatEvery > 0 && l.consecutive%l.repeatEvery == 0 {
+		return true, fmt.Sprintf("poll still failing (%d consecutive errors): %s", l.consecutive, msg)
+	}
+	return false, ""
+}
+
+func (l *pollErrorLogger) onSuccess() (bool, string) {
+	if l.consecutive == 0 {
+		return false, ""
+	}
+	n := l.consecutive
+	l.lastErr = ""
+	l.consecutive = 0
+	return true, fmt.Sprintf("poll recovered after %d consecutive errors", n)
+}
+
 func main() {
+	healthcheck := flag.Bool("healthcheck", false, "probe local /healthz endpoint and exit")
+	flag.Parse()
+
+	listen := env("LISTEN_ADDR", ":9200")
+	if *healthcheck {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := runHealthcheck(ctx, &http.Client{Timeout: 2 * time.Second}, healthcheckURL(listen)); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
 	cfg := config{
-		token:    os.Getenv("CF_API_TOKEN"),
-		zoneID:   os.Getenv("CF_ZONE_ID"),
+		token:    strings.TrimSpace(os.Getenv("CF_API_TOKEN")),
+		zoneID:   strings.TrimSpace(os.Getenv("CF_ZONE_ID")),
 		host:     env("CF_HOST", "nba.space-city.dev"),
 		url:      env("CF_GRAPHQL_URL", defaultGraphQLURL),
-		listen:   env("LISTEN_ADDR", ":9200"),
+		listen:   listen,
 		interval: envDuration("POLL_INTERVAL", 5*time.Minute),
 		delay:    envDuration("POLL_DELAY", 2*time.Minute),
 	}
-	if cfg.token == "" || cfg.zoneID == "" {
-		log.Fatal("CF_API_TOKEN and CF_ZONE_ID are required")
-	}
+	configured := cfg.token != "" && cfg.zoneID != ""
 
 	reg := prometheus.NewRegistry()
 	e := newExporter(cfg, reg)
@@ -229,29 +314,39 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go func() {
-		t := time.NewTicker(cfg.interval)
-		defer t.Stop()
-		for {
-			if err := e.poll(ctx, time.Now()); err != nil {
-				log.Printf("poll failed: %v", err)
+	if !configured {
+		log.Printf("CF_API_TOKEN or CF_ZONE_ID not set; polling disabled until configured (serving /metrics and /healthz)")
+	} else {
+		go func() {
+			t := time.NewTicker(cfg.interval)
+			defer t.Stop()
+			errLog := &pollErrorLogger{repeatEvery: 12}
+			for {
+				if err := e.poll(ctx, time.Now()); err != nil {
+					if shouldLog, msg := errLog.onError(err); shouldLog {
+						log.Print(msg)
+					}
+				} else if shouldLog, msg := errLog.onSuccess(); shouldLog {
+					log.Print(msg)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
-		}
-	}()
+		}()
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.HandleFunc("/healthz", newHealthHandler(configured))
 	srv := &http.Server{Addr: cfg.listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		srv.Shutdown(context.Background())
 	}()
-	log.Printf("cfexporter host=%s interval=%s delay=%s listening on %s", cfg.host, cfg.interval, cfg.delay, cfg.listen)
+	log.Printf("cfexporter host=%s configured=%t interval=%s delay=%s listening on %s", cfg.host, configured, cfg.interval, cfg.delay, cfg.listen)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
